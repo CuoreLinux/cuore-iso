@@ -1,0 +1,85 @@
+#!/bin/bash
+# Runs ShellCheck over every shell script git tracks, upstream's included, and
+# judges the result against tests/shellcheck-baseline.txt (cuore's D108).
+#
+#   tools/shellcheck-all            fail if a file has a finding the baseline doesn't
+#   tools/shellcheck-all --update   rewrite the baseline from the current findings
+#
+# Only warnings and errors count. Files without a #! line are snippets other
+# scripts source, so ShellCheck's "no shebang" (SC2148) doesn't apply. The
+# baseline counts findings per file and code, not per line, so editing a file
+# doesn't shift it; a file whose count goes up fails, and one whose count goes
+# down is reported so the baseline can shrink. Upstream's files are left as
+# they are, so picking upstream fixes doesn't conflict.
+
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+SHELLCHECK=${SHELLCHECK:-$ROOT/.tools/bin/shellcheck}
+BASELINE=$ROOT/tests/shellcheck-baseline.txt
+cd "$ROOT"
+
+case ${1:-} in
+  "" | --update) ;;
+  *)
+    echo "usage: tools/shellcheck-all [--update]" >&2
+    exit 2
+    ;;
+esac
+
+git rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "tools/shellcheck-all needs a git checkout" >&2
+  exit 1
+}
+
+mapfile -t scripts < <(
+  {
+    git ls-files -z | xargs -0 file --mime-type | awk -F': *' '$2 == "text/x-shellscript" { print $1 }'
+    git ls-files '*.sh'
+  } | sort -u
+)
+
+# One "count file code" line per file and code, sorted.
+current=$(
+  printf '%s\0' "${scripts[@]}" |
+    xargs -0 -n 40 -P "$(nproc)" "$SHELLCHECK" -S warning -e SC2148 -f gcc 2>&1 |
+    sed -nE 's/^([^:]+):[0-9]+:[0-9]+: (error|warning): .*\[(SC[0-9]+)\]$/\1 \3/p' |
+    sort | uniq -c | awk '{ print $1, $2, $3 }'
+) || true
+
+if [[ ${1:-} == --update ]]; then
+  {
+    echo "# Accepted ShellCheck findings: count, file, code (tools/shellcheck-all, cuore's D108)."
+    printf '%s\n' "$current" | sed '/^$/d'
+  } >"$BASELINE"
+  echo "wrote $BASELINE ($(printf '%s\n' "$current" | sed '/^$/d' | wc -l) entries)"
+  exit 0
+fi
+
+declare -A accepted=()
+while read -r count file code; do
+  [[ -z $count || $count == \#* ]] && continue
+  accepted["$file $code"]=$count
+done <"$BASELINE"
+
+new=0
+while read -r count file code; do
+  [[ -z $count ]] && continue
+  allowed=${accepted["$file $code"]:-0}
+  if ((count > allowed)); then
+    printf 'new: %s %s (%d, baseline %d)\n' "$file" "$code" "$count" "$allowed" >&2
+    new=1
+  elif ((count < allowed)); then
+    printf 'note: %s %s dropped to %d; run tools/shellcheck-all --update\n' "$file" "$code" "$count"
+  fi
+  unset 'accepted[$file $code]'
+done <<<"$current"
+for key in "${!accepted[@]}"; do
+  printf 'note: %s is clean now; run tools/shellcheck-all --update\n' "$key"
+done
+
+if ((new)); then
+  echo "ShellCheck found something new; see the lines above (run $SHELLCHECK on the file for details)." >&2
+  exit 1
+fi
+echo "shellcheck: ${#scripts[@]} scripts, nothing new"

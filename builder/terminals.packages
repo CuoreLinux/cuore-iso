@@ -1,0 +1,6 @@
+# The terminals the installer offers (cuore D118): all four are in the offline
+# mirror, and only the one the user picks is installed.
+alacritty
+foot
+ghostty
+kitty

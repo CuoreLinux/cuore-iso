@@ -1,0 +1,13 @@
+# Arch Linux container for the tests: nothing here touches the host system.
+# It has what upstream's unit tests and ours need; the run itself has no network.
+# The digest is pinned; Dependabot proposes updates.
+FROM docker.io/library/archlinux:base@sha256:f3691b4dde62ba4c4b6f0ae2c1fbf28e8c0c8c4b9a35c7e06dc1f70e21aa29f6
+
+RUN pacman -Syu --noconfirm --needed git perl jq python openssl \
+      diffutils findutils which procps-ng file gawk gettext && pacman -Scc --noconfirm
+RUN useradd --create-home --uid 1000 tester
+COPY --chown=tester . /home/tester/src/
+RUN git config --global --add safe.directory "*"
+USER tester
+WORKDIR /home/tester/src
+CMD ["bash", "tests/all", "--upstream"]

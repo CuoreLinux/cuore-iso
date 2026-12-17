@@ -1,0 +1,185 @@
+#!/bin/bash
+# Builds the Cuore ISO inside a container; nothing runs as root on the host.
+#
+#   bin/cuore-iso-make [--rc|--edge] [--repo DIR [--repo-key FILE]] [--no-cache] [--no-boot-offer] [--debug]
+#
+# The ISO lands in release/ (or CUORE_ISO_OUT). CONTAINER_ENGINE picks the
+# container tool (default podman, rootless).
+#
+# Packages come from Arch's mirrors and Cuore's repository (D61). --repo uses a
+# local copy of Cuore's signed repository (cuore-pkgs/out) instead of the
+# published one. Local
+# builds are signed with cuore-pkgs' development key (cuore D134), so the build
+# also trusts that key: --repo-key, or dev/signing-key.asc next to the
+# repository's folder (../cuore-pkgs/dev for ../cuore-pkgs/out). Only the build
+# container trusts it; the ISO and the installed system get it from that
+# repository's own keyring package.
+
+set -e
+
+NO_CACHE=""
+LOCAL_REPO=""
+REPO_KEY=""
+CONTAINER_ENGINE="${CONTAINER_ENGINE:-podman}"
+while [[ $# -gt 0 ]]; do
+  case $1 in
+  --no-cache)
+    NO_CACHE=1
+    shift
+    ;;
+  --no-boot-offer)
+    NO_BOOT_OFFER=1
+    shift
+    ;;
+  --debug)
+    CUORE_INSTALL_DEBUG=1
+    shift
+    ;;
+  --edge)
+    CUORE_MIRROR=edge
+    shift
+    ;;
+  --rc)
+    CUORE_MIRROR=rc
+    shift
+    ;;
+  --repo)
+    LOCAL_REPO="${2:-}"
+    [[ -f $LOCAL_REPO/cuore.db ]] || {
+      echo "Error: --repo needs a folder with Cuore's repository (cuore.db), for example ../cuore-pkgs/out" >&2
+      exit 2
+    }
+    LOCAL_REPO=$(realpath "$LOCAL_REPO")
+    shift 2
+    ;;
+  --repo-key)
+    REPO_KEY="${2:-}"
+    shift 2
+    ;;
+  *)
+    echo "Unknown option: $1" >&2
+    echo "Usage: $0 [--rc|--edge] [--repo DIR [--repo-key FILE]] [--no-cache] [--no-boot-offer] [--debug]" >&2
+    exit 2
+    ;;
+  esac
+done
+
+lint_file_permissions() {
+  local profiledef="configs/profiledef.sh"
+  local -A declared=()
+  local missing=()
+
+  while IFS= read -r path; do
+    [[ -n $path ]] && declared["$path"]=1
+  done < <(grep -oP '^\s*\["\K[^"]+(?="\])' "$profiledef" || true)
+
+  while IFS= read -r f; do
+    [[ -f $f ]] || continue
+
+    local rel="${f#configs/airootfs}"
+    local mode
+    mode=$(git ls-files --stage -- "$f" | awk '{print $1}')
+
+    if [[ $mode != 100755 && $(head -c 2 "$f") != "#!" ]]; then
+      continue
+    fi
+
+    if [[ -z ${declared[$rel]+x} ]]; then
+      missing+=("$rel")
+    fi
+  done < <(find configs/airootfs/usr/local/bin configs/airootfs/root -type f 2>/dev/null)
+
+  if (( ${#missing[@]} > 0 )); then
+    echo "ERROR: the following executable files are missing from $profiledef file_permissions:" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    echo "Add entries like [\"<path>\"]=\"0:0:755\" to profiledef.sh and retry." >&2
+    exit 1
+  fi
+}
+
+BUILD_ROOT=$(realpath "${BASH_SOURCE[0]%/*}/..")
+cd "$BUILD_ROOT"
+lint_file_permissions
+
+# Arch's archiso profile is a submodule; fetch it only when it isn't checked out.
+[[ -e archiso/configs/releng/profiledef.sh ]] || git submodule update --init --recursive --jobs=8
+
+BUILD_SCRIPT="builder/build-iso.sh"
+BUILD_RELEASE_PATH="${CUORE_ISO_OUT:-$BUILD_ROOT/release}"
+mkdir -p "$BUILD_RELEASE_PATH"
+
+CUORE_MIRROR="${CUORE_MIRROR:-stable}"
+CUORE_ISO_REF="$CUORE_MIRROR"
+[[ -n $LOCAL_REPO ]] && CUORE_ISO_REF="$CUORE_MIRROR-local"
+
+CONTAINER_ARGS=(
+  --rm
+  --privileged
+  -e "CUORE_ISO_REF=$CUORE_ISO_REF"
+  -e "CUORE_MIRROR=$CUORE_MIRROR"
+  -e "CUORE_INSTALL_DEBUG=${CUORE_INSTALL_DEBUG:-}"
+  -v "$BUILD_RELEASE_PATH/:/out/"
+  -v "$BUILD_ROOT/$BUILD_SCRIPT:/$BUILD_SCRIPT:ro"
+  -v "$BUILD_ROOT/archiso:/archiso:ro"
+  -v "$BUILD_ROOT/builder:/builder:ro"
+  -v "$BUILD_ROOT/configs:/configs:ro"
+  -v "$BUILD_ROOT/po:/po:ro"
+)
+
+if [[ -n $LOCAL_REPO ]]; then
+  CONTAINER_ARGS+=(-v "$LOCAL_REPO:/cuore-repo:ro")
+  REPO_KEY=${REPO_KEY:-$(dirname "$LOCAL_REPO")/dev/signing-key.asc}
+  [[ -f $REPO_KEY ]] || {
+    echo "Error: no key for the local repository at $REPO_KEY; pass --repo-key" >&2
+    exit 2
+  }
+  CONTAINER_ARGS+=(-v "$(realpath "$REPO_KEY"):/cuore-repo-key.asc:ro")
+elif [[ -n $REPO_KEY ]]; then
+  echo "Error: --repo-key goes with --repo" >&2
+  exit 2
+fi
+
+# Mount the build cache directory where packages are downloaded. Channels use
+# different package snapshots and must never share an offline mirror cache.
+if [[ -z "$NO_CACHE" ]]; then
+  OFFLINE_REPO_BUILD_CACHE_DIR="$HOME/.cache/cuore/iso_${CUORE_MIRROR}/airootfs/var/cache/cuore"
+  mkdir -p "$OFFLINE_REPO_BUILD_CACHE_DIR"
+  CONTAINER_ARGS+=(-v "$OFFLINE_REPO_BUILD_CACHE_DIR:/var/cache/airootfs/var/cache/cuore")
+fi
+
+# Pinned like the test container (tests/Containerfile); the build upgrades it first.
+IMAGE=docker.io/library/archlinux:base@sha256:f3691b4dde62ba4c4b6f0ae2c1fbf28e8c0c8c4b9a35c7e06dc1f70e21aa29f6
+
+"$CONTAINER_ENGINE" run "${CONTAINER_ARGS[@]}" "$IMAGE" "/$BUILD_SCRIPT"
+
+latest_iso=$(\ls -t "$BUILD_RELEASE_PATH"/*.iso | head -n1)
+iso_ref="${latest_iso%.*}-$CUORE_ISO_REF.iso"
+mv -f "$latest_iso" "$iso_ref"
+
+# Say what was built: a stale local folder builds an old Cuore signed with the
+# development key, and nothing else in the output gives that away.
+summary="$BUILD_RELEASE_PATH/.build-summary"
+[[ -f $summary ]] || {
+  echo "Error: the build left no summary of what it used; do not trust $iso_ref" >&2
+  exit 1
+}
+summary_value() { sed -n "s/^$1=//p" "$summary" | head -1; }
+echo
+echo "Built $iso_ref"
+echo "  Cuore package: $(summary_value package)"
+if [[ -n $LOCAL_REPO ]]; then
+  echo "  From:          the local folder $LOCAL_REPO (not the published $CUORE_MIRROR channel)"
+else
+  echo "  From:          $(summary_value source)"
+fi
+echo "  Trusted keys:  $(summary_value release_key) (release)"
+if [[ -n $(summary_value local_key) ]]; then
+  echo "                 $(summary_value local_key) (the local folder's own key)"
+  echo "  WARNING: built from a local folder. This is not a release ISO."
+fi
+rm -f "$summary"
+
+if [[ -z "${NO_BOOT_OFFER:-}" ]]; then
+  echo
+  gum confirm "Boot $iso_ref?" && "$BUILD_ROOT/bin/cuore-iso-boot" "$iso_ref"
+fi

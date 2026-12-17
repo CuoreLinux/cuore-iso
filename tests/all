@@ -1,0 +1,76 @@
+#!/bin/bash
+# Runs our tests. With --upstream it also runs upstream's unit tests (test/all),
+# which only ever run inside the test container (make test), never on a
+# developer's machine (cuore's CLAUDE.md).
+
+set -uo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT" || exit 1
+
+# The rebrand and source checks read what git tracks; outside a checkout they
+# would see nothing and pass without checking anything.
+git rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "tests/all needs a git checkout" >&2
+  exit 1
+}
+
+ours=(
+  tests/rebrand-test.sh
+  tests/upstream-pick-test.sh
+  tests/shellcheck-all-test.sh
+  tests/sources-test.sh
+  tests/make-iso-test.sh
+  tests/containerignore-test.sh
+  tests/i18n-test.sh
+  tests/workflows-test.sh
+)
+
+failed=()
+for test in "${ours[@]}"; do
+  printf '==> %s\n' "$test"
+  bash "$test" || failed+=("$test")
+done
+
+printf '==> tools/rebrand --check\n'
+tools/rebrand --check || failed+=("tools/rebrand --check")
+
+if [[ ${1:-} == "--upstream" ]]; then
+  # Upstream's unit tests, judged against the ones that also fail on unmodified
+  # upstream in this container (tests/upstream-known-failures.txt, cuore's D83).
+  mapfile -t known < <(grep -v '^#' tests/upstream-known-failures.txt | grep -v '^$')
+  is_known() { printf '%s\n' "${known[@]}" | grep -qxF "$1"; }
+  for test in test/unit/*-test.sh; do
+    printf '==> %s\n' "$test"
+    bash "$test" >/tmp/cuore-iso-upstream-test.log 2>&1 || {
+      tail -n 20 /tmp/cuore-iso-upstream-test.log
+      failed+=("$test")
+    }
+  done
+  printf '==> test/unit/test_*.py\n'
+  python3 -m unittest discover -t "$ROOT" -s "$ROOT/test/unit" >/tmp/cuore-iso-upstream-test.log 2>&1
+  mapfile -t broken < <(sed -nE 's/^(ERROR|FAIL): [^ ]+ \(([^)]+)\).*/\2/p' /tmp/cuore-iso-upstream-test.log | sort -u)
+  for test in "${broken[@]}"; do
+    if is_known "$test"; then
+      printf 'known: %s (fails on unmodified upstream too)\n' "$test"
+    else
+      failed+=("$test")
+    fi
+  done
+  for test in "${known[@]}"; do
+    printf '%s\n' "${broken[@]}" | grep -qxF "$test" ||
+      printf 'note: %s passes now; remove it from tests/upstream-known-failures.txt\n' "$test"
+  done
+  grep -E '^Ran |^(OK|FAILED)' /tmp/cuore-iso-upstream-test.log
+  if ! grep -q '^Ran ' /tmp/cuore-iso-upstream-test.log; then
+    tail -n 20 /tmp/cuore-iso-upstream-test.log
+    failed+=("test/unit/test_*.py")
+  fi
+fi
+
+if ((${#failed[@]} > 0)); then
+  printf '\nFailed:\n' >&2
+  printf '  %s\n' "${failed[@]}" >&2
+  exit 1
+fi
+echo "All tests passed."

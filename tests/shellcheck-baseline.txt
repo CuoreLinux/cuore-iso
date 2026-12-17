@@ -1,0 +1,9 @@
+# Accepted ShellCheck findings: count, file, code (tools/shellcheck-all, cuore's D108).
+2 bin/cuore-iso-boot SC2054
+3 bin/cuore-iso-test SC2155
+5 configs/airootfs/root/.automated_script.sh SC2155
+3 configs/airootfs/root/configurator SC1090
+15 configs/airootfs/root/configurator SC2154
+2 configs/airootfs/usr/share/cuore-iso/disk-partitioning.sh SC2034
+1 test/integration.d/base-test.sh SC2034
+1 test/unit/partition-numbering-test.sh SC2154

@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  # Branches other than main (including Dependabot's) are checked through their pull request.
+  push:
+    branches: [main]
+  pull_request:
+
+# Deny everything by default; jobs opt in to the minimum they need.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable # only builds the pinned shfmt and gitleaks (tools.mk)
+          cache-dependency-path: tools.mk
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true # archiso, as a real checkout has it
+      - name: Our tests and upstream's unit tests in the Arch container
+        run: make test CONTAINER_ENGINE=docker

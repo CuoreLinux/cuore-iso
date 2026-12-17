@@ -1,0 +1,509 @@
+# The Cuore installer's messages (cuore DECISIONS.md D153).
+# This file is made by tools/po-update; start a translation with
+#   msginit -i po/cuore-installer.pot -o po/<language>.po
+msgid ""
+msgstr ""
+"Project-Id-Version: cuore-installer\n"
+"Report-Msgid-Bugs-To: https://github.com/CuoreLinux/cuore-iso/issues\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "%s of free space"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "%s, in its %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "%s, the whole disk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "-d"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "A new EFI partition will be created in free space."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Aborted: BitLocker is enabled on this disk."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Account"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Analyzing free space on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Arch Linux with Hyprland. Only what you choose."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Back"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Back to the extras"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Bigger text and pointer. Change them later from the bar's display button."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "BitLocker signature detected on %s."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Change something"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Checking existing EFI partitions on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Checking for BitLocker on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Checking the connection..."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Choose a different disk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Computer name"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Connect to the internet"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Could not create the EFI partition on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Could not create the root partition on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Couldn't connect to %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Create unallocated free space for Cuore, then write changes and quit."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Creating Btrfs filesystem and subvolumes"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Creating partitions on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Cuore goes in the free space on %s. Everything else on it is kept."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Cuore is in English for now. Choose the region for dates, numbers and paper sizes."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Cuore will create its own dedicated EFI partition in free space."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Disk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Disk and encryption"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Disk encryption"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Do not create a Cuore partition here: leave the target area as Free space."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Don't encrypt the disk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "EFI partition %s never appeared"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "ESP is not mounted at /mnt%s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Email"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Encrypt the disk (recommended)"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Encrypted"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Encryption"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Encryption keeps your files safe if the computer is lost or stolen."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Esc goes back a screen"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Esc returns to the summary"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Everything on %s will be erased."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Extras"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Formatting LUKS2 on %s failed"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Found a Windows ESP at %s, which stays as it is."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Free space install (alongside existing data)"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Full disk install"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "How to install Cuore"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Install Cuore"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Install Cuore now?"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Install without the extras"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Installation mode on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "It opens with Super + Return. You can add others later."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Its password is your account password, typed at every start."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Keyboard"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Language and region"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Light or dark, and its colors. You can change it any time."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Name"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Network"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "No Wi-Fi adapter was found."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "None"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Not encrypted"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Not enough free space on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Open cfdisk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Open partition tool"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Open partition tool for %s?"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Open the partition tool to free at least 32GB on %s, then try again."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Opening the encrypted root on %s failed"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Other computers on your network see this name."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Partition tool for %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Password"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Password for %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Pick the layout of your keyboard."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Plug in a cable, or pick a Wi-Fi network."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Press Return to Start Install"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Ready to install"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Return to installation mode?"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Root device %s never appeared"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Root partition %s never appeared"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Select install disk"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Setting up LUKS2 on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Skipped"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Still not online"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Suspending BitLocker is not enough: the drive stays encrypted."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Target /mnt is not mounted; not starting the installer"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Terminal"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "Text %s, pointer %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Text and pointer size"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "The extras list didn't open. Add extras after you log in with cuore choose."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "The extras you picked are downloaded during the installation."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "The password is also the disk's, if you encrypt it."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Theme"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Time zone"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Tip: free-space install needs at least 32GB unallocated, plus 2GB more if no ESP already exists."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Try again"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Turn BitLocker off in Windows and wait for the drive to finish decrypting, then try again."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Type to search, like Stockholm or New York."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Username"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Where to install Cuore"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "You can retry later by running: ./.automated_script.sh"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Your account"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "Your name and email are only used for git. Return skips them."
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "clearing stale signatures on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "creating subvolume %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "creating the Btrfs filesystem on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "creating the ESP filesystem on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "flagging partition %s as ESP"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "free space"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+#, sh-printf-format
+msgid "initializing GPT on %s"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "mounting /home"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "mounting /var/log"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "mounting the ESP"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "mounting the package cache"
+msgstr ""
+
+#: configs/airootfs/root/configurator
+msgid "mounting the target root"
+msgstr ""

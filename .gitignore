@@ -1,0 +1,17 @@
+release/**
+vm-saves/**
+
+# Python bytecode (orchestrator)
+__pycache__/
+*.pyc
+
+# Acceptance test harness artifacts
+test-runs/**
+
+# Pinned dev tools (make tools)
+/.tools/
+
+# Secrets must never be committed. Signing keys live offline.
+*.key
+.env
+.env.*

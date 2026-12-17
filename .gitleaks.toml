@@ -1,0 +1,19 @@
+title = "gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Locally installed tools, git internals, release output and VM test runs are not source"
+paths = [
+  '''^\.tools/''',
+  '''^\.git/''',
+  '''^release/''',
+  '''^test-runs/''',
+]
+regexes = [
+  # Upstream's packaging key fingerprint, named in a test that forbids it.
+  '''^40DFB630FF42BCFFB047046CF0134EE680CAC571$''',
+  # A made-up key fingerprint that the fake build in tests/make-iso-test.sh reports.
+  '''^0123456789ABCDEF0123456789ABCDEF01234567$''',
+]

@@ -1,0 +1,76 @@
+#!/bin/bash
+# Writes po/cuore-installer.pot, the template translators start from (cuore D153):
+# every message the ISO's installer screens show, from their _/_f calls. The
+# questions it shares with Cuore (setup-form.sh) are in Cuore's own template.
+# Existing po/<lang>.po files are merged with it. Needs gettext.
+#
+#   tools/po-update          rewrite po/cuore-installer.pot and merge po/*.po
+#   tools/po-update --check  exit 1 if po/cuore-installer.pot is out of date
+
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+
+SOURCES=(configs/airootfs/root/configurator)
+POT=po/cuore-installer.pot
+
+check=false
+case ${1:-} in
+  --check) check=true ;;
+  "") ;;
+  *)
+    echo "usage: tools/po-update [--check]" >&2
+    exit 2
+    ;;
+esac
+
+for tool in xgettext msgcat msgmerge; do
+  command -v "$tool" >/dev/null || {
+    echo "tools/po-update: $tool is missing (install gettext)" >&2
+    exit 1
+  }
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+xgettext --language=Shell --from-code=UTF-8 --sort-by-file --no-wrap --add-location=file \
+  --keyword=_ --keyword=_f \
+  --package-name=cuore-installer --msgid-bugs-address=https://github.com/CuoreLinux/cuore-iso/issues \
+  --omit-header -o "$tmp/code.pot" "${SOURCES[@]}"
+
+{
+  cat <<'HEADER'
+# The Cuore installer's messages (cuore DECISIONS.md D153).
+# This file is made by tools/po-update; start a translation with
+#   msginit -i po/cuore-installer.pot -o po/<language>.po
+msgid ""
+msgstr ""
+"Project-Id-Version: cuore-installer\n"
+"Report-Msgid-Bugs-To: https://github.com/CuoreLinux/cuore-iso/issues\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+HEADER
+  msgcat --use-first --no-wrap --sort-by-file --add-location=file "$tmp/code.pot"
+} >"$tmp/out.pot"
+
+if $check; then
+  if ! cmp -s "$tmp/out.pot" "$POT"; then
+    echo "$POT is out of date: run tools/po-update" >&2
+    diff -u "$POT" "$tmp/out.pot" | head -n 40 >&2 || true
+    exit 1
+  fi
+  exit 0
+fi
+
+mkdir -p po
+cp "$tmp/out.pot" "$POT"
+shopt -s nullglob
+for po in po/*.po; do
+  msgmerge --quiet --update --backup=none --no-wrap "$po" "$POT"
+done
+echo "wrote $POT"

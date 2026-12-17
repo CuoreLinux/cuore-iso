@@ -1,0 +1,5 @@
+# Upstream unit tests that also fail on unmodified upstream (commit 1daf1202) in the
+# test container: localectl needs a running systemd, which the container doesn't
+# have (cuore's D70, D83, D107). Any other failure fails the run.
+test.unit.test_keyboard.KeyboardConfigurationTest.test_unknown_and_empty_keymaps_match_archinstall_behavior
+test.unit.test_keyboard.KeyboardConfigurationTest.test_writes_keymap_and_xkb_settings_and_preserves_font

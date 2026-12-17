@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ -z "${CUORE_PATH:-}" ]]; then
+  for candidate in "$repo_root/../cuore-installer" "$repo_root/../cuore" /usr/share/cuore; do
+    if [[ -f "$candidate/logo.txt" ]]; then
+      export CUORE_PATH="$candidate"
+      break
+    fi
+  done
+fi
+
+# Do a dry-run of the configurator to show the flow without having to do a real installation
+exec bash "$repo_root/configs/airootfs/root/configurator" dry "$@"

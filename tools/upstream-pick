@@ -1,0 +1,70 @@
+#!/bin/bash
+# Brings one upstream commit into cuore-iso (cuore's docs/upstream.md).
+#
+#   tools/upstream-pick <upstream-commit>
+#
+# Fetches the `upstream` remote, turns the commit into a patch, renames it with
+# tools/rebrand --patch, and applies it with git am -3, so conflicts show up as
+# ordinary merge conflicts. The new commit keeps upstream's author and message,
+# and gains an "Upstream-Commit:" line naming the original. Nothing is pushed.
+
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: tools/upstream-pick <upstream-commit>" >&2
+  exit 2
+fi
+
+commit=$1
+cd "$ROOT"
+
+if ! git remote get-url upstream >/dev/null 2>&1; then
+  echo "error: no 'upstream' remote; add it with:" >&2
+  echo "  git remote add upstream $(sed -n 's/^repository=//p' UPSTREAM)" >&2
+  exit 1
+fi
+
+if [[ -n $(git status --porcelain --untracked-files=no) ]]; then
+  echo "error: the working tree has uncommitted changes; commit or set them aside first" >&2
+  exit 1
+fi
+
+if [[ ${CUORE_PICK_NO_FETCH:-} != 1 ]]; then
+  git fetch --quiet upstream
+fi
+
+if ! full=$(git rev-parse --verify --quiet "$commit^{commit}"); then
+  echo "error: $commit is not a commit known to this repository (after fetching upstream)" >&2
+  exit 1
+fi
+
+if [[ $(git rev-list --count --no-merges "$full^!") -ne 1 ]]; then
+  echo "error: $commit is a merge; pick the commits it merged one by one" >&2
+  exit 1
+fi
+
+patch=$(mktemp)
+trap 'rm -f "$patch"' EXIT
+
+# --no-signature keeps git's version line out of the patch; the trailer is
+# added to the message before the diff so git am keeps it in the commit.
+git format-patch --stdout --no-signature -1 "$full" |
+  awk -v trailer="Upstream-Commit: $full" '
+    !done && /^---$/ { print ""; print trailer; done = 1 }
+    { print }
+  ' |
+  "$ROOT/tools/rebrand" --patch >"$patch"
+
+if ! git am -3 --quiet "$patch"; then
+  echo >&2
+  echo "The patch didn't apply cleanly. Resolve the conflicts, then run" >&2
+  echo "  git add <files> && git am --continue" >&2
+  echo "or give up on it with" >&2
+  echo "  git am --abort" >&2
+  exit 1
+fi
+
+echo "Picked upstream ${full:0:12} as $(git rev-parse --short HEAD)."
+echo "Run the tests and tools/rebrand --check before pushing."

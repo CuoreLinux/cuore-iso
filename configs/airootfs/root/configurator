@@ -1,0 +1,1402 @@
+#!/bin/bash
+
+# On the live ISO, .automated_script.sh exports CUORE_PATH and the package
+# targets before running us. The defaults keep bin/cuore-iso-configurator
+# dry runs working outside the ISO.
+CUORE_PATH="${CUORE_PATH:-/usr/share/cuore}"
+CUORE_RUNTIME_PACKAGE="${CUORE_RUNTIME_PACKAGE:-cuore}"
+CUORE_SETTINGS_PACKAGE="${CUORE_SETTINGS_PACKAGE:-cuore-settings}"
+
+LOGO_PATH="$CUORE_PATH/logo.txt"
+
+# Translatable text (cuore D153), from the cuore-installer catalog: _ looks a
+# message up for the current language, _f does it for a printf format and fills it
+# in. The shared form's questions come from the cuore catalog (setup-form.sh).
+# Without gettext, or a translation, the English is used as it is.
+CUORE_INSTALLER_LOCALE_DIR="${CUORE_INSTALLER_LOCALE_DIR:-/usr/share/locale}"
+_() {
+  if command -v gettext >/dev/null 2>&1; then
+    TEXTDOMAINDIR=$CUORE_INSTALLER_LOCALE_DIR gettext -d cuore-installer -- "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+_f() {
+  local format
+  format=$(_ "$1")
+  shift
+  # The format is the message itself, translated.
+  # shellcheck disable=SC2059
+  printf "$format" "$@"
+}
+
+# The setup form — keyboard, account, hostname, and timezone questions, plus the
+# rules their answers are checked against. build-iso.sh vendors it out of the
+# runtime package this ISO bundles, so the installer asks exactly what the
+# installed system expects. On the ISO that vendored copy is what loads; a dry run outside the ISO falls back to the cuore checkout
+# bin/cuore-iso-configurator already points CUORE_PATH at.
+SETUP_FORM="${SETUP_FORM:-/usr/share/cuore-iso/setup-form.sh}"
+[[ -r $SETUP_FORM ]] || SETUP_FORM="$CUORE_PATH/install/provisioning/setup-form.sh"
+if [[ ! -r $SETUP_FORM ]]; then
+  echo "ERROR: shared setup form not found at $SETUP_FORM" >&2
+  exit 1
+fi
+source "$SETUP_FORM"
+
+# Partition creation helpers, shared with test/partition-numbering-test.sh so
+# the numbering logic can be exercised without a real disk.
+DISK_PARTITIONING="${DISK_PARTITIONING:-/usr/share/cuore-iso/disk-partitioning.sh}"
+[[ -r $DISK_PARTITIONING ]] ||
+  DISK_PARTITIONING="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../usr/share/cuore-iso/disk-partitioning.sh"
+if [[ ! -r $DISK_PARTITIONING ]]; then
+  echo "ERROR: disk partitioning helpers not found at $DISK_PARTITIONING" >&2
+  exit 1
+fi
+source "$DISK_PARTITIONING"
+
+# Getting online for the extras: the Wi-Fi helpers (cuore D120).
+CONNECT_HELPERS="${CONNECT_HELPERS:-/usr/share/cuore-iso/connect.sh}"
+[[ -r $CONNECT_HELPERS ]] ||
+  CONNECT_HELPERS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../usr/share/cuore-iso/connect.sh"
+source "$CONNECT_HELPERS"
+
+# Cuore's own files for the chooser screen, unpacked by build-iso.sh; a dry run
+# outside the ISO uses the cuore checkout CUORE_PATH points at.
+CHOOSER_DIR="${CHOOSER_DIR:-/usr/share/cuore-iso/chooser}"
+# Next to the configurator's other files (/root on the ISO, where
+# .automated_script.sh passes it on with --extras-file).
+EXTRAS_FILE="${EXTRAS_FILE:-$PWD/user_extras.txt}"
+
+LOGO_WIDTH=$(awk '{ if (length > max) max = length } END { print max+0 }' "$LOGO_PATH")
+
+# Cuore's look (cuore D128). .automated_script.sh sets the console's colours:
+# 0 is the dark background, 1 coral, 7 cream and 8 a dim grey. Every screen
+# is the logo (the heart in coral, the wordmark in cream), a cream title, and
+# what the screen asks, all centred.
+CORAL=1 CREAM=7 DIM=8 DARK=0
+export GUM_CHOOSE_CURSOR_FOREGROUND=$CORAL GUM_CHOOSE_SELECTED_FOREGROUND=$CORAL
+export GUM_CHOOSE_HEADER_FOREGROUND=$CREAM GUM_CHOOSE_ITEM_FOREGROUND=$CREAM
+export GUM_FILTER_INDICATOR_FOREGROUND=$CORAL GUM_FILTER_MATCH_FOREGROUND=$CORAL
+export GUM_FILTER_PROMPT_FOREGROUND=$CORAL GUM_FILTER_CURSOR_TEXT_FOREGROUND=$CORAL
+export GUM_FILTER_HEADER_FOREGROUND=$CREAM GUM_FILTER_TEXT_FOREGROUND=$CREAM
+export GUM_FILTER_PLACEHOLDER_FOREGROUND=$DIM
+export GUM_INPUT_PROMPT_FOREGROUND=$CORAL GUM_INPUT_CURSOR_FOREGROUND=$CORAL
+export GUM_INPUT_HEADER_FOREGROUND=$CREAM GUM_INPUT_PLACEHOLDER_FOREGROUND=$DIM
+export GUM_CONFIRM_PROMPT_FOREGROUND=$CREAM
+export GUM_CONFIRM_SELECTED_FOREGROUND=$DARK GUM_CONFIRM_SELECTED_BACKGROUND=$CORAL
+export GUM_CONFIRM_UNSELECTED_FOREGROUND=$CREAM GUM_CONFIRM_UNSELECTED_BACKGROUND=$DARK
+export GUM_SPIN_SPINNER_FOREGROUND=$CORAL GUM_SPIN_TITLE_FOREGROUND=$CREAM
+# gum labels lists "Choose:" unless told otherwise; each screen has its title.
+export GUM_CHOOSE_HEADER=""
+
+# The console can grow after boot (the framebuffer settles late, especially in
+# VMs), so remeasure at every redraw rather than trusting startup geometry.
+# gum draws on /dev/tty, so measure that rather than inherited COLUMNS.
+measure_terminal() {
+  local size
+  size=$(stty size 2>/dev/null </dev/tty)
+  TERM_ROWS=${size%% *}
+  TERM_WIDTH=${size##* }
+  [[ $TERM_ROWS =~ ^[0-9]+$ ]] || TERM_ROWS=${LINES:-24}
+  [[ $TERM_WIDTH =~ ^[0-9]+$ ]] && (( TERM_WIDTH > 0 )) || TERM_WIDTH=${COLUMNS:-80}
+  set_padding "$LOGO_WIDTH"
+}
+
+# Centres a block WIDTH columns wide: our own lines (say) and gum's widgets.
+set_padding() {
+  PADDING_LEFT=$(((TERM_WIDTH - $1) / 2))
+  (( PADDING_LEFT < 0 )) && PADDING_LEFT=0
+  PADDING_LEFT_SPACES=$(printf "%*s" "$PADDING_LEFT" "")
+  PADDING="0 0 0 $PADDING_LEFT"
+  export GUM_CHOOSE_PADDING="$PADDING" GUM_FILTER_PADDING="$PADDING" GUM_INPUT_PADDING="$PADDING"
+  export GUM_SPIN_PADDING="$PADDING" GUM_TABLE_PADDING="$PADDING" GUM_CONFIRM_PADDING="$PADDING"
+}
+measure_terminal
+
+# The live VT resizes late during boot: tty1 starts as the 80-column boot
+# console and only grows once the kernel framebuffer/KMS takes over (noticeably
+# late in VMs). The logo is wider than 80 columns, so a first draw against that
+# transient narrow console wraps the logo ("smushed") and can't center it
+# (padding clamps to 0, so it hugs the left). A terminal emulator (or sudo's
+# pty) has the same problem the other way: it reports a stale 24x80 for a few
+# hundred ms after start before its real winsize is set. Either way, hold the
+# first draw until the width settles at (or above) the logo width. A real VT
+# that never widens (e.g. nomodeset) still proceeds after the cap.
+wait_for_stable_terminal() {
+  local width last="" stable=0 waited=0
+  while (( waited < 5000 )); do
+    width=$(stty size 2>/dev/null </dev/tty | awk '{print $2}')
+    [[ $width =~ ^[0-9]+$ ]] || width=0
+    if [[ $width == "$last" ]] && (( width >= LOGO_WIDTH )); then
+      (( ++stable >= 3 )) && break
+    else
+      stable=0
+    fi
+    last=$width
+    sleep 0.2
+    (( waited += 200 ))
+  done
+}
+
+# The logo, centred: the heart (its first 28 columns) in coral, the wordmark
+# in cream, as on the chooser's screens.
+draw_logo() {
+  local line pad
+  pad=$(((TERM_WIDTH - LOGO_WIDTH) / 2))
+  (( pad < 0 )) && pad=0
+  while IFS= read -r line; do
+    printf '%*s\033[3%sm%s\033[3%sm%s\033[0m\n' "$pad" "" "$CORAL" "${line:0:28}" "$CREAM" "${line:28}"
+  done <"$LOGO_PATH"
+}
+
+# One line of cream text, centred on the screen.
+center_line() {
+  local pad=$(((TERM_WIDTH - ${#1}) / 2))
+  (( pad < 0 )) && pad=0
+  printf '%*s\033[3%sm%s\033[0m\n' "$pad" "" "${2:-$CREAM}" "$1"
+}
+
+# screen TITLE [HEIGHT [WIDTH [LINE...]]]: clears the screen and draws the
+# logo, the title and any LINEs of explanation, with HEIGHT more rows to come
+# below them. The whole block is centred from top to bottom, and the next
+# WIDTH columns from side to side.
+SCREEN_ARGS=()
+# A dim line under the title saying what Esc does on this screen (cuore D152);
+# gum's own help line doesn't. Set by run_steps and change_step.
+BACK_HINT=""
+screen() {
+  local title=$1 height=${2:-8} width=${3:-64} logo_h top line
+  SCREEN_ARGS=("$@")
+  shift $(($# < 3 ? $# : 3))
+  height=$((height + $# + ($# > 0) + (${#BACK_HINT} > 0)))
+  measure_terminal
+  logo_h=$(wc -l <"$LOGO_PATH")
+  top=$(((TERM_ROWS - logo_h - 3 - height) / 2))
+  (( top < 1 )) && top=1
+  printf '\033[H\033[2J'
+  printf '%*s' "$top" "" | tr ' ' '\n'
+  draw_logo
+  echo
+  [[ -n $title ]] && center_line "$title"
+  [[ -n $title && -n $BACK_HINT ]] && center_line "$BACK_HINT" "$DIM"
+  echo
+  set_padding "$width"
+  for line in "$@"; do say "$line"; done
+  (($# > 0)) && echo
+  return 0
+}
+
+clear_logo() {
+  screen ""
+}
+
+# Vertically-centered welcome shown once before the keyboard step. Logo, the
+# Cuore tagline, and a single button, centered like the boot logo. No animation.
+greeter() {
+  local logo_h top
+  measure_terminal
+  logo_h=$(wc -l <"$LOGO_PATH")
+  # logo + blank + tagline + blank + hint
+  top=$(((TERM_ROWS - logo_h - 4) / 2))
+  (( top < 0 )) && top=0
+
+  printf '\033[?25l\033[H\033[2J'
+  printf '\033[%d;1H' "$((top + 1))"
+  draw_logo
+  echo
+  center_line "$(_ "Arch Linux with Hyprland. Only what you choose.")"
+  echo
+  center_line "$(_ "Press Return to Start Install")" "$DIM"
+
+  # The logo stays still: upstream animated it with ttfx, which Cuore doesn't
+  # ship (cuore's D86).
+  IFS= read -r _ </dev/tty || true
+  printf '\033[0m\033[H\033[2J\033[?25h'
+}
+
+abort() {
+  gum style "${1:-Aborted installation}"
+  echo
+  gum style "$(_ "You can retry later by running: ./.automated_script.sh")"
+  exit 1
+}
+
+step() {
+  screen "$1" "${2:-8}" "${3:-64}"
+}
+
+# Padded body text to line up with the logo and gum widgets.
+say() {
+  gum style --foreground "$CREAM" --padding "0 0 0 $PADDING_LEFT" "$@"
+}
+
+# A message for a few seconds, then the screen it interrupted is drawn again
+# (the setup form's checks use it, between two tries of the same question).
+notice() {
+  local args=("${SCREEN_ARGS[@]}")
+  screen "" 2
+  gum spin --spinner "pulse" --title "$1" -- sleep "${2:-2}"
+  ((${#args[@]})) && screen "${args[@]}"
+  return 0
+}
+
+# THE GUIDED INSTALL (cuore D128)
+#
+# The screens in order. Each step returns 0 to go on, CUORE_FORM_BACK (Esc) to
+# go back to the one before, or anything else (Ctrl+C) to end the installer.
+# Nothing is written to the disk until the summary's "Install Cuore".
+INSTALL_STEPS=(keyboard_step region_step account_step hostname_step timezone_step install_disk_step terminal_step theme_step sizes_step extras_step)
+# The summary's names for them, in the same order.
+STEP_NAMES=("$(_ "Keyboard")" "$(_ "Language and region")" "$(_ "Account")" "$(_ "Computer name")" "$(_ "Time zone")"
+  "$(_ "Disk and encryption")" "$(_ "Terminal")" "$(_ "Theme")" "$(_ "Text and pointer size")" "$(_ "Extras")")
+
+keyboard_step() {
+  local status
+  screen "$(_ "Keyboard")" 12 44 "$(_ "Pick the layout of your keyboard.")"
+  cuore_prompt_keyboard && status=0 || status=$?
+  ((status == 0)) || return $status
+  # Loaded at once, so the passwords are typed under the right layout.
+  # loadkeys only works on Linux virtual consoles, not in terminal emulators.
+  if [[ $(tty 2>/dev/null) == "/dev/tty"* ]]; then
+    loadkeys "$keyboard" 2>/dev/null
+  fi
+  return 0
+}
+
+# Formats only: dates, numbers and paper follow the region, while Cuore's
+# text stays English until it can be translated (cuore D114).
+region_step() {
+  screen "$(_ "Language and region")" 13 64 \
+    "$(_ "Cuore is in English for now. Choose the region for dates, numbers and paper sizes.")"
+  cuore_prompt_formats
+}
+
+# Name and email first (both can be skipped; git uses them), then the
+# username and the password.
+account_step() {
+  local status
+  screen "$(_ "Your account")" 3 64 \
+    "$(_ "Your name and email are only used for git. Return skips them.")" \
+    "$(_ "The password is also the disk's, if you encrypt it.")"
+  cuore_prompt_identity && status=0 || status=$?
+  ((status == 0)) || return $status
+  cuore_prompt_username && status=0 || status=$?
+  ((status == 0)) || return $status
+  cuore_prompt_password && status=0 || status=$?
+  ((status == 0)) || return $status
+  # Hash the password with SHA-512 crypt ($6$), which is what openssl passwd offers
+  password_hash=$(printf '%s' "$password" | openssl passwd -6 -stdin)
+}
+
+hostname_step() {
+  screen "$(_ "Computer name")" 3 64 "$(_ "Other computers on your network see this name.")"
+  cuore_prompt_hostname
+}
+
+timezone_step() {
+  screen "$(_ "Time zone")" 12 44 "$(_ "Type to search, like Stockholm or New York.")"
+  cuore_prompt_timezone
+}
+
+# The terminal Cuore opens with Super + Return. None is picked for the user
+# (cuore D118).
+terminal_step() {
+  screen "$(_ "Terminal")" 6 72 "$(_ "It opens with Super + Return. You can add others later.")"
+  cuore_prompt_terminal
+}
+
+# The theme the desktop starts with (cuore D147). The console can't show the
+# themes, so each says whether it is light or dark; the theme switcher shows
+# them after install.
+theme_step() {
+  screen "$(_ "Theme")" 12 64 "$(_ "Light or dark, and its colors. You can change it any time.")"
+  cuore_prompt_theme "$CHOOSER_DIR/cuore/themes"
+}
+
+# Text and pointer size (cuore D147), the display panel's own values.
+sizes_step() {
+  screen "$(_ "Text and pointer size")" 12 72 "$(_ "Bigger text and pointer. Change them later from the bar's display button.")"
+  cuore_prompt_sizes
+}
+
+# Runs the steps from the first, going back a step on Esc.
+run_steps() {
+  local i=0 status
+  while ((i < ${#INSTALL_STEPS[@]})); do
+    BACK_HINT=""
+    ((i > 0)) && BACK_HINT=$(_ "Esc goes back a screen")
+    "${INSTALL_STEPS[i]}" && status=0 || status=$?
+    if ((status == 0)); then
+      i=$((i + 1))
+    elif ((status == CUORE_FORM_BACK)); then
+      ((i > 0)) && i=$((i - 1))
+    else
+      abort
+    fi
+  done
+  BACK_HINT=""
+}
+
+# The names of the picked extras, from the chooser's catalog. The chooser keeps
+# the terminal in its picks, as already installed; it has its own line.
+extras_summary() {
+  local catalog=$CHOOSER_DIR/cuore/default/cuore/catalog.tsv names
+  [[ -r $catalog ]] || catalog=$CUORE_PATH/default/cuore/catalog.tsv
+  if ! extras_picked; then
+    _ "None"
+    echo
+    return
+  fi
+  names=$(grep -v '^#' "$EXTRAS_FILE" | grep -v ' ' | grep -vxF "${terminal:-}" |
+    awk -F'\t' 'NR == FNR { if ($0 !~ /^#/) name[$1] = $3; next } { print ($1 in name ? name[$1] : $1) }' "$catalog" - |
+    paste -sd ',' | sed 's/,/, /g')
+  echo "${names:-$(_ "None")}"
+}
+
+disk_summary() {
+  if [[ $install_target == free_space ]]; then
+    _f "%s, in its %s" "$disk" "${free_space_label:-$(_ "free space")}"
+    echo
+  else
+    _f "%s, the whole disk" "$disk"
+    echo
+  fi
+}
+
+summary_rows() {
+  local skipped encryption
+  skipped=$(_ "Skipped")
+  if [[ $encrypt_installation == true ]]; then encryption=$(_ "Encrypted"); else encryption=$(_ "Not encrypted"); fi
+  printf '%s|%s\n' \
+    "$(_ "Keyboard")" "$keyboard_label" \
+    "$(_ "Language and region")" "$formats_label" \
+    "$(_ "Name")" "${full_name:-$skipped}" \
+    "$(_ "Email")" "${email_address:-$skipped}" \
+    "$(_ "Username")" "$username" \
+    "$(_ "Password")" "********" \
+    "$(_ "Computer name")" "$hostname" \
+    "$(_ "Time zone")" "$timezone" \
+    "$(_ "Disk")" "$(disk_summary)" \
+    "$(_ "Encryption")" "$encryption" \
+    "$(_ "Terminal")" "$terminal_label" \
+    "$(_ "Theme")" "$theme_label" \
+    "$(_ "Text and pointer size")" "$(_f "Text %s, pointer %s" "$text_size_label" "$pointer_size_label")" \
+    "$(_ "Extras")" "$(extras_summary)"
+}
+
+# What the install will do, the last screen before anything is written.
+# Returns 0 to install; "Change something" goes to the screen picked and back.
+summary_step() {
+  local rows row label value width warning status label_width
+  while true; do
+    mapfile -t rows < <(summary_rows)
+    if [[ $install_target == free_space ]]; then
+      warning=$(_f "Cuore goes in the free space on %s. Everything else on it is kept." "$disk")
+    else
+      warning=$(_f "Everything on %s will be erased." "$disk")
+    fi
+    width=${#warning} label_width=0
+    for row in "${rows[@]}"; do
+      ((${#row} + 6 > width)) && width=$((${#row} + 6))
+      label=${row%%|*}
+      ((${#label} + 2 > label_width)) && label_width=$((${#label} + 2))
+    done
+    screen "$(_ "Ready to install")" $((${#rows[@]} + 5)) "$width"
+    for row in "${rows[@]}"; do
+      label=${row%%|*} value=${row#*|}
+      printf '%s\033[3%sm%-*s\033[3%sm%s\033[0m\n' "$PADDING_LEFT_SPACES" "$DIM" "$label_width" "$label" "$CREAM" "$value"
+    done
+    echo
+    printf '%s\033[3%sm%s\033[0m\n\n' "$PADDING_LEFT_SPACES" "$CORAL" "$warning"
+    gum confirm --default=false --affirmative "$(_ "Install Cuore")" --negative "$(_ "Change something")" "$(_ "Install Cuore now?")" && status=0 || status=$?
+    case $status in
+    0) return 0 ;;
+    1) change_step ;;
+    *) abort ;;
+    esac
+  done
+}
+
+# Picks a screen from the summary and shows it again; Esc there comes back.
+change_step() {
+  local choice i status
+  screen "$(_ "Change something")" $((${#STEP_NAMES[@]} + 1)) 40
+  choice=$(printf "%s\n" "${STEP_NAMES[@]}" | gum choose --height 11) || return 0
+  for i in "${!STEP_NAMES[@]}"; do
+    [[ ${STEP_NAMES[i]} == "$choice" ]] || continue
+    BACK_HINT=$(_ "Esc returns to the summary")
+    "${INSTALL_STEPS[i]}" && status=0 || status=$?
+    BACK_HINT=""
+    ((status == 0 || status == CUORE_FORM_BACK)) || abort
+  done
+  return 0
+}
+
+# The extras: cuore choose on the live system, picking for the new one (cuore
+# D120). Nothing is downloaded here; the install fetches what's ticked.
+run_chooser() {
+  local bin=$CHOOSER_DIR/bin path=$CHOOSER_DIR/cuore
+  if [[ ! -x $bin/cuore-choose ]]; then
+    bin=$CUORE_PATH/bin path=$CUORE_PATH
+  fi
+  PATH="$bin:$PATH" CUORE_PATH="$path" \
+    cuore-choose --pick-only "$EXTRAS_FILE" --fresh --installed="$terminal" >/dev/tty
+}
+
+extras_picked() {
+  [[ -f $EXTRAS_FILE ]] && grep -qv '^#' "$EXTRAS_FILE"
+}
+
+extras_step() {
+  local status
+  while true; do
+    clear
+    run_chooser || {
+      rm -f "$EXTRAS_FILE"
+      notice "$(_ "The extras list didn't open. Add extras after you log in with cuore choose.")" 3
+      return
+    }
+    extras_picked || {
+      rm -f "$EXTRAS_FILE"
+      return
+    }
+    connect_form && status=0 || status=$?
+    case $status in
+    0) return ;;
+    1) continue ;;
+    *)
+      rm -f "$EXTRAS_FILE"
+      return
+      ;;
+    esac
+  done
+}
+
+# Only when extras are ticked and the mirror can't be reached. Returns 0 once
+# online, 1 to go back to the extras, 2 to install without them.
+connect_form() {
+  local device choice network name security password
+  local retry back skip
+  retry=$(_ "Try again") back=$(_ "Back to the extras") skip=$(_ "Install without the extras")
+  local -a networks=()
+
+  cuore_online && return 0
+  while true; do
+    step "$(_ "Connect to the internet")"
+    say "$(_ "The extras you picked are downloaded during the installation.")"
+    say "$(_ "Plug in a cable, or pick a Wi-Fi network.")"
+    echo
+    device=$(cuore_wifi_device)
+    networks=()
+    if [[ -n $device ]]; then
+      mapfile -t networks < <(cuore_wifi_networks "$device")
+    else
+      say "$(_ "No Wi-Fi adapter was found.")"
+      echo
+    fi
+    choice=$({
+      for network in "${networks[@]}"; do
+        printf '%s\n' "${network%%|*}"
+      done
+      printf '%s\n' "$retry" "$back" "$skip"
+    } | gum choose --height 12 --header "$(_ "Network")") || return 1
+
+    case $choice in
+    "$retry") ;;
+    "$back") return 1 ;;
+    "$skip") return 2 ;;
+    *)
+      security=""
+      for network in "${networks[@]}"; do
+        name=${network%%|*}
+        if [[ $name == "$choice" ]]; then
+          security=${network#*|}
+          security=${security%%|*}
+          break
+        fi
+      done
+      password=""
+      if [[ $security != open ]]; then
+        password=$(gum input --password --placeholder "$(_f "Password for %s" "$choice")") || continue
+      fi
+      if ! cuore_wifi_connect "$device" "$choice" "$security" "$password"; then
+        notice "$(_f "Couldn't connect to %s" "$choice")" 2
+        continue
+      fi
+      ;;
+    esac
+    gum spin --spinner pulse --title "$(_ "Checking the connection...")" -- bash -c "source '$CONNECT_HELPERS'; cuore_wait_online 15" && # untranslated: a command
+      return 0
+    notice "$(_ "Still not online")" 2
+  done
+}
+
+# STEP 3: DISK
+
+get_disk_info() {
+  local device="$1"
+  local size vendor model label
+
+  # Get basic disk information
+  size=$(lsblk -dno SIZE "$device" 2>/dev/null)
+  vendor=$(lsblk -dno VENDOR "$device" 2>/dev/null | sed 's/ *$//')
+  model=$(lsblk -dno MODEL "$device" 2>/dev/null | sed 's/ *$//')
+
+  # Combine vendor and model, avoiding duplication
+  label=""
+  if [[ -n $vendor && -n $model ]]; then
+    if [[ $model == *$vendor* ]]; then
+      label="$model"
+    else
+      label="$vendor $model"
+    fi
+  elif [[ -n $model ]]; then
+    label="$model"
+  elif [[ -n $vendor ]]; then
+    label="$vendor"
+  fi
+
+  # Format display string
+  local display="$device"
+  [[ -n $size ]] && display="$display ($size)"
+  [[ -n $label ]] && display="$display - $label"
+
+  # Append compact partition summary
+  local part_summary
+  part_summary=$(lsblk -nro TYPE,NAME,FSTYPE,MOUNTPOINT "$device" 2>/dev/null | \
+    awk '$1=="part" { printf "%s%s%s", s, ($3==""?"unknown":$3), ($4==""?"":"("$4")"); s=", " }')
+  [[ -n $part_summary ]] && display+=" [$part_summary]"
+
+  echo "$display"
+}
+
+get_root_disk() {
+  local device="$1"
+  local parent
+
+  [[ -n $device ]] || return 1
+
+  # /run/archiso/bootmnt usually resolves to the boot partition, but the
+  # installer picker works with whole disks. Walk back to the parent disk so
+  # the install media itself never shows up as a wipe target.
+  device=$(readlink -f "$device" 2>/dev/null || printf "%s\n" "$device")
+
+  while true; do
+    parent=$(lsblk -dno PKNAME "$device" 2>/dev/null | tail -n1)
+    [[ -n $parent ]] || break
+    device="/dev/$parent"
+  done
+
+  if [[ $(lsblk -dno TYPE "$device" 2>/dev/null) == "disk" ]]; then
+    printf "%s\n" "$device"
+  fi
+}
+
+# partition_path lives in disk-partitioning.sh alongside the creation helpers.
+
+# BitLocker writes the "-FVE-FS-" signature at offset 3 of the partition.
+detect_bitlocker() {
+  local p sig
+  for p in $(lsblk -lnpo NAME,TYPE "$disk" | awk '$2=="part"{print $1}'); do
+    sig=$(dd if="$p" bs=1 skip=3 count=8 status=none 2>/dev/null)
+    if [[ "$sig" == "-FVE-FS-" ]]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Look for an existing Windows ESP (FAT partition containing EFI/Microsoft) on $disk.
+detect_windows_esp() {
+  local p tmp_mp
+  for p in $(blkid -t TYPE=vfat -o device 2>/dev/null); do
+    [[ "$p" == "$disk"* ]] || continue
+    tmp_mp=$(mktemp -d)
+    if mount -o ro "$p" "$tmp_mp" 2>/dev/null; then
+      if [[ -d "$tmp_mp/EFI/Microsoft" ]]; then
+        umount "$tmp_mp"; rmdir "$tmp_mp"
+        echo "$p"
+        return 0
+      fi
+      umount "$tmp_mp"
+    fi
+    rmdir "$tmp_mp" 2>/dev/null || true
+  done
+  return 1
+}
+
+to_gb() {
+  awk -v bytes="$1" 'BEGIN {printf "%.1fGB", bytes/1024/1024/1024}'
+}
+
+# Arch's own kernel on every machine (cuore's D75, D107).
+detect_kernel() {
+  echo "linux"
+}
+
+# wait_for_device lives in disk-partitioning.sh: it now reports failure, and
+# every caller here aborts on it.
+
+# disk_step and create_partition fail through this rather than abort() so a
+# half-built layout is undone before the user is handed back their disk.
+disk_abort_hook() {
+  # Release the target before reclaiming its partitions: a mounted filesystem
+  # or an open LUKS mapping would keep parted from removing them.
+  umount -R /mnt 2>/dev/null || true
+  umount /mnt/btrfs-root 2>/dev/null || true
+  rmdir /mnt/btrfs-root 2>/dev/null || true
+  cryptsetup close cuore_root 2>/dev/null || true
+  rollback_created_parts "$disk"
+  abort "$1"
+}
+
+# Save the configurator answers the installer consumes: git identity and
+# encryption choice as plain files, account details as archinstall credentials.
+write_user_files() {
+  echo "$full_name" >user_full_name.txt
+  echo "$email_address" >user_email_address.txt
+  printf '%s\n' "$encrypt_installation" >user_encrypt_installation.txt
+
+  local password_escaped password_hash_escaped username_escaped
+  password_escaped=$(printf '%s' "$password" | jq -Rsa)
+  password_hash_escaped=$(printf '%s' "$password_hash" | jq -Rsa)
+  username_escaped=$(printf '%s' "$username" | jq -Rsa)
+
+  local credentials_encryption_line=""
+  if [[ $encrypt_installation == true ]]; then
+    credentials_encryption_line="    \"encryption_password\": $password_escaped,"
+  fi
+
+  cat <<-_EOF_ >user_credentials.json
+{
+$credentials_encryption_line
+    "root_enc_password": $password_hash_escaped,
+    "users": [
+        {
+            "enc_password": $password_hash_escaped,
+            "groups": [],
+            "sudo": true,
+            "username": $username_escaped
+        }
+    ]
+}
+_EOF_
+}
+
+# Show what a dry run would have written, then leave no trace behind.
+print_dry_run_files() {
+  echo -e "User Configuration:"
+  cat user_configuration.json
+
+  echo -e "\n\nUser Credentials:"
+  cat user_credentials.json
+
+  echo -e "\n\nUser Full Name:"
+  cat user_full_name.txt
+
+  echo -e "\nUser Email Address:"
+  cat user_email_address.txt
+
+  echo -e "\nDisk Encryption:"
+  cat user_encrypt_installation.txt
+
+  echo -e "\nExtras:"
+  cat "$EXTRAS_FILE" 2>/dev/null || echo "(none)"
+
+  rm -f user_configuration.json user_credentials.json user_full_name.txt user_email_address.txt user_encrypt_installation.txt "$EXTRAS_FILE"
+}
+
+# Shared error screen for every "can't fit Cuore here" outcome of the
+# partition install. Offers the partition tool as the meaningful second
+# action so users have a way to actually fix the situation.
+not_enough_space() {
+  local available="${1:-0}"
+  step "$(_f "Not enough free space on %s" "$disk")"
+  say --foreground 1 "$disk has $(to_gb $available) of usable free space; Cuore needs at least 32GB."
+  say "$(_f "Open the partition tool to free at least 32GB on %s, then try again." "$disk")"
+  echo
+  if ! gum confirm --affirmative "$(_ "Back")" --negative "$(_ "Open partition tool")" "$(_ "Return to installation mode?")"; then
+    open_partition_tool
+  fi
+  return 1
+}
+
+# Decide half of the free-space install: checks, free-space analysis, and the
+# encryption confirm. Sets the globals run_partition_execute needs. Returns 1
+# to fall back to the install-mode picker.
+run_partition_decide() {
+  step "$(_f "Checking for BitLocker on %s" "$disk")"
+  local bl_part
+  bl_part=$(detect_bitlocker || true)
+  if [[ -n "$bl_part" ]]; then
+    say --foreground 1 "$(_f "BitLocker signature detected on %s." "$bl_part")"
+    say "$(_ "Turn BitLocker off in Windows and wait for the drive to finish decrypting, then try again.")"
+    say "$(_ "Suspending BitLocker is not enough: the drive stays encrypted.")"
+    abort "$(_ "Aborted: BitLocker is enabled on this disk.")"
+  fi
+
+  # Cuore always creates its own dedicated ESP in free space and never
+  # adopts an existing (Windows) ESP. Sharing the Windows ESP is fragile:
+  # Windows Update/repair can reclaim or reformat it, the typical 100-260MiB
+  # Windows ESP is far too small for our Unified Kernel Images, and a shared
+  # ESP forces the install unencrypted. A separate Linux ESP keeps Windows
+  # and Cuore fully isolated and keeps LUKS on the table.
+  step "$(_f "Checking existing EFI partitions on %s" "$disk")"
+  local detected_win_esp
+  detected_win_esp=$(detect_windows_esp || true)
+  if [[ -n "$detected_win_esp" ]]; then
+    say "$(_f "Found a Windows ESP at %s, which stays as it is." "$detected_win_esp")"
+    say "$(_ "Cuore will create its own dedicated EFI partition in free space.")"
+  else
+    say "$(_ "A new EFI partition will be created in free space.")"
+  fi
+
+  step "$(_f "Analyzing free space on %s" "$disk")"
+  partprobe "$disk" 2>/dev/null || true
+  sleep 1
+
+  # An unlabeled disk has no partition table for parted to scan, so we
+  # synthesize a whole-disk free region and mklabel gpt before mkpart.
+  local FREE_SPACE_INFO pt_type disk_size_b
+  needs_mklabel=false
+  pt_type=$(lsblk -dno PTTYPE "$disk" 2>/dev/null)
+  if [[ -z "$pt_type" ]]; then
+    disk_size_b=$(lsblk -bdno SIZE "$disk" 2>/dev/null)
+    if [[ -n "$disk_size_b" && "$disk_size_b" -gt 0 ]]; then
+      local _mib=$((1024 * 1024))
+      local _start=$_mib
+      local _end=$(( (disk_size_b - _mib) / _mib * _mib ))
+      FREE_SPACE_INFO="$_start $_end $((_end - _start))"
+      needs_mklabel=true
+    fi
+  else
+    # -s (script mode) keeps parted from prompting on stderr for warnings
+    # like a stale GPT backup; without it the configurator hangs invisibly.
+    FREE_SPACE_INFO=$(parted -ms "$disk" unit B print free </dev/null 2>/dev/null | \
+      awk -F: '
+        $NF ~ /free/ {
+          start=$2; end=$3; size=$4;
+          gsub(/B/, "", start);
+          gsub(/B/, "", end);
+          gsub(/B/, "", size);
+          if (size+0 > max_size+0) {
+            max_size=size; max_start=start; max_end=end;
+          }
+        }
+        END {
+          if (max_size+0 > 0) printf "%s %s %s\n", max_start, max_end, max_size;
+        }')
+  fi
+
+  if [[ -z "$FREE_SPACE_INFO" ]]; then
+    not_enough_space 0
+    return $?
+  fi
+
+  local FREE_START_B FREE_END_B FREE_SIZE_B
+  read -r FREE_START_B FREE_END_B FREE_SIZE_B <<<"$FREE_SPACE_INFO"
+
+  local mib=$((1024 * 1024)) gib=$((1024 * 1024 * 1024))
+  local ALIGN=$mib
+  local EFI_SIZE_B=$((2 * gib))
+  local MIN_INSTALL_B=$((32 * gib))    # Minimum total Cuore allocation
+
+  EFI_START_B=$(( (FREE_START_B + ALIGN - 1) / ALIGN * ALIGN ))
+  EFI_END_B=$((EFI_START_B + EFI_SIZE_B))
+  ROOT_START_B=$(( (EFI_END_B + 1 + ALIGN - 1) / ALIGN * ALIGN ))
+  ROOT_END_B=$((FREE_END_B / ALIGN * ALIGN))
+
+  if (( ROOT_END_B <= ROOT_START_B )); then
+    not_enough_space "$FREE_SIZE_B"
+    return $?
+  fi
+
+  local INSTALL_MAX_B=$((ROOT_END_B - EFI_START_B))
+
+  if (( INSTALL_MAX_B < MIN_INSTALL_B )); then
+    not_enough_space "$INSTALL_MAX_B"
+    return $?
+  fi
+
+  # Shown on the summary; encryption is its own screen (encryption_form).
+  free_space_label=$(_f "%s of free space" "$(to_gb $INSTALL_MAX_B)")
+}
+
+# The free-space layout, once encryption is chosen: the ESP is mounted at
+# /boot with encryption and at /efi without.
+free_space_layout() {
+  if [[ "$encrypt_installation" == "true" ]]; then
+    esp_mount_in_target=/boot
+  else
+    esp_mount_in_target=/efi
+  fi
+
+  kernel_choice=$(detect_kernel)
+
+  # Partition numbers are not knowable until parted assigns them (it fills the
+  # lowest free GPT slot, and freeing space by deleting a partition leaves one
+  # below the highest). run_partition_execute reads them back after creation;
+  # a dry run has nothing to read.
+  efi_part_num=""
+  root_part_num=""
+  efi_dev="<assigned at creation>"
+  root_partition_device="<assigned at creation>"
+  root_mapper="<assigned at creation>"
+  if [[ "$encrypt_installation" == "true" ]]; then
+    root_mapper="/dev/mapper/cuore_root"
+  fi
+}
+
+# Execute half of the free-space install: partition, format, mount, and write
+# the pre-mounted (protected) install configuration. Runs after the user step
+# so LUKS can be formatted with the user's password.
+run_partition_execute() {
+  local dry=false subvol
+  [[ "${1:-}" == "dry" ]] && dry=true
+
+  if $dry; then
+    $needs_mklabel && say "[dry] would initialize GPT on $disk"
+    say "[dry] would create an EFI partition and a root partition in the free region"
+    say "[dry] partition numbers are assigned by parted at creation, then read back"
+    say "[dry] encrypted=$encrypt_installation kernel=$kernel_choice"
+  else
+    step "$(_f "Creating partitions on %s" "$disk")"
+    if $needs_mklabel; then
+      disk_step "$(_f "initializing GPT on %s" "$disk")" parted --script "$disk" mklabel gpt
+      partprobe "$disk" 2>/dev/null || true
+      sleep 1
+    fi
+
+    # create_partition reports the number parted actually used; nothing here
+    # may assume it. It sets created_partition_number rather than printing so
+    # the rollback bookkeeping survives (a $(...) would subshell it away).
+    create_partition "$disk" "$EFI_START_B" "$EFI_END_B" fat32 CUORE_EFI ||
+      disk_abort_hook "$(_f "Could not create the EFI partition on %s" "$disk")"
+    efi_part_num="$created_partition_number"
+
+    create_partition "$disk" "$ROOT_START_B" "$ROOT_END_B" btrfs CUORE_ROOT ||
+      disk_abort_hook "$(_f "Could not create the root partition on %s" "$disk")"
+    root_part_num="$created_partition_number"
+
+    disk_step "$(_f "flagging partition %s as ESP" "$efi_part_num")" \
+      parted --script "$disk" set "$efi_part_num" esp on
+
+    efi_dev=$(partition_path "$disk" "$efi_part_num")
+    root_partition_device=$(partition_path "$disk" "$root_part_num")
+
+    partprobe "$disk"
+    sync
+    sleep 2
+
+    wait_for_device "$efi_dev" || disk_abort_hook "$(_f "EFI partition %s never appeared" "$efi_dev")"
+    wait_for_device "$root_partition_device" ||
+      disk_abort_hook "$(_f "Root partition %s never appeared" "$root_partition_device")"
+
+    # Both partitions are ours and brand new, but the space they occupy may
+    # carry signatures from whatever was deleted to free it.
+    disk_step "$(_f "clearing stale signatures on %s" "$efi_dev")" wipefs -af "$efi_dev"
+    disk_step "$(_f "clearing stale signatures on %s" "$root_partition_device")" wipefs -af "$root_partition_device"
+
+    if [[ "$encrypt_installation" == "true" ]]; then
+      step "$(_f "Setting up LUKS2 on %s" "$root_partition_device")"
+      # Kept as pipes rather than routed through disk_step: the passphrase must
+      # not become an argv the process table can show. Folding stderr into
+      # stdout still lands any error in the install log.
+      if ! printf "%s" "$password" |
+        cryptsetup luksFormat --type luks2 --batch-mode "$root_partition_device" - 2>&1; then
+        disk_abort_hook "$(_f "Formatting LUKS2 on %s failed" "$root_partition_device")"
+      fi
+      if ! printf "%s" "$password" |
+        cryptsetup open "$root_partition_device" cuore_root - 2>&1; then
+        disk_abort_hook "$(_f "Opening the encrypted root on %s failed" "$root_partition_device")"
+      fi
+      root_mapper="/dev/mapper/cuore_root"
+    else
+      root_mapper="$root_partition_device"
+    fi
+
+    step "$(_ "Creating Btrfs filesystem and subvolumes")"
+    disk_step "$(_f "creating the Btrfs filesystem on %s" "$root_mapper")" \
+      mkfs.btrfs -f -L CUORE "$root_mapper"
+    wait_for_device "$root_mapper" || disk_abort_hook "$(_f "Root device %s never appeared" "$root_mapper")"
+
+    mkdir -p /mnt/btrfs-root
+    disk_step "mounting $root_mapper" mount "$root_mapper" /mnt/btrfs-root
+    for subvol in @ @home @log @pkg; do
+      disk_step "$(_f "creating subvolume %s" "$subvol")" btrfs subvolume create "/mnt/btrfs-root/$subvol"
+    done
+    umount /mnt/btrfs-root
+    rmdir /mnt/btrfs-root
+
+    disk_step "$(_ "mounting the target root")" \
+      mount -o noatime,compress=zstd,subvol=@ "$root_mapper" /mnt
+    mkdir -p /mnt/home /mnt/var/log /mnt/var/cache/pacman/pkg /mnt"$esp_mount_in_target"
+    disk_step "$(_ "mounting /home")" \
+      mount -o noatime,compress=zstd,subvol=@home "$root_mapper" /mnt/home
+    disk_step "$(_ "mounting /var/log")" \
+      mount -o noatime,compress=zstd,subvol=@log "$root_mapper" /mnt/var/log
+    disk_step "$(_ "mounting the package cache")" \
+      mount -o noatime,compress=zstd,subvol=@pkg "$root_mapper" /mnt/var/cache/pacman/pkg
+
+    disk_step "$(_f "creating the ESP filesystem on %s" "$efi_dev")" mkfs.fat -F32 -n CUORE_EFI "$efi_dev"
+    # The type is named: guessed right after mkfs, it can come out wrong.
+    disk_step "$(_ "mounting the ESP")" mount -t vfat "$efi_dev" /mnt"$esp_mount_in_target"
+
+    # The orchestrator's first act is to verify this handoff. Check it here so
+    # a failure names the step that broke rather than surfacing later as
+    # "protected mode: /mnt is not a mountpoint".
+    mountpoint -q /mnt ||
+      disk_abort_hook "$(_ "Target /mnt is not mounted; not starting the installer")"
+    mountpoint -q "/mnt$esp_mount_in_target" ||
+      disk_abort_hook "$(_f "ESP is not mounted at /mnt%s" "$esp_mount_in_target")"
+  fi
+
+  local luks_uuid_json="null" luks_uuid
+  if [[ "$encrypt_installation" == "true" ]]; then
+    if $dry; then
+      luks_uuid="00000000-0000-0000-0000-000000000000"
+    else
+      luks_uuid=$(blkid -s UUID -o value "$root_partition_device")
+    fi
+    luks_uuid_json="\"$luks_uuid\""
+  fi
+
+  cat <<-_EOF_ >user_configuration.json
+{
+    "app_config": null,
+    "archinstall-language": "English",
+    "auth_config": {},
+    "audio_config": { "audio": "pipewire" },
+    "bootloader_config": { "bootloader": "Limine", "uki": false, "removable": false },
+    "custom_commands": [],
+    "cuore_install": {
+        "mode": "protected",
+        "formats": "$formats",
+        "terminal": "$terminal",
+        "theme": "$theme",
+        "text_size": "$text_size",
+        "pointer_size": "$pointer_size",
+        "target_mount": "/mnt",
+        "boot": {
+            "esp_mount": "$esp_mount_in_target",
+            "esp_path": "/EFI/limine",
+            "efi_binary": "limine_x64.efi",
+            "enable_fallback": false
+        },
+        "storage": {
+            "esp_device": "$efi_dev",
+            "root_device": "$root_partition_device",
+            "root_mapper": "$root_mapper",
+            "luks_uuid": $luks_uuid_json,
+            "kernel": "$kernel_choice"
+        }
+    },
+    "disk_config": {
+        "config_type": "pre_mounted_config",
+        "mountpoint": "/mnt"
+    },
+    "hostname": "$hostname",
+    "kernels": [ "$kernel_choice" ],
+    "network_config": { "type": "iso" },
+    "ntp": true,
+    "parallel_downloads": 8,
+    "script": null,
+    "services": [],
+    "swap": true,
+    "timezone": "$timezone",
+    "locale_config": {
+        "kb_layout": "$keyboard",
+        "sys_enc": "UTF-8",
+        "sys_lang": "en_US.UTF-8"
+    },
+    "mirror_config": {
+        "custom_repositories": [],
+        "custom_servers": [
+            {"url": "https://geo.mirror.pkgbuild.com/\$repo/os/\$arch"},
+            {"url": "https://mirror.rackspace.com/archlinux/\$repo/os/\$arch"}
+        ],
+        "mirror_regions": {},
+        "optional_repositories": []
+    },
+    "packages": [
+        "base-devel",
+        "git",
+        "cuore-keyring",
+        "$CUORE_SETTINGS_PACKAGE",
+        "$CUORE_RUNTIME_PACKAGE"
+    ],
+    "profile_config": {
+        "gfx_driver": null,
+        "greeter": null,
+        "profile": {}
+    },
+    "version": "3.0.9"
+}
+_EOF_
+}
+
+disk_form() {
+  step "$(_ "Where to install Cuore")" 6 72
+
+  # Don't offer the install media as an option (Arch ISO mounts it here)
+  local boot_source
+  local exclude_disk
+  boot_source=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)
+  exclude_disk=$(get_root_disk "$boot_source")
+
+  # List all installable disks, excluding the boot device if present
+  local available_disks
+  available_disks=$(
+    lsblk -dpno NAME,TYPE |
+      awk '$2=="disk"{print $1}' |
+      grep -E '/dev/(sd|hd|vd|nvme|mmcblk|xv)' |
+      { if [[ -n "$exclude_disk" ]]; then grep -Fvx "$exclude_disk"; else cat; fi; }
+  )
+
+  # Get available disks and format them with info
+  local disk_options=""
+  while IFS= read -r device; do
+    if [[ -n "$device" ]]; then
+      disk_info=$(get_disk_info "$device")
+      disk_options="$disk_options$disk_info"$'\n'
+    fi
+  done <<<"$available_disks"
+
+  selected_display=$(echo "$disk_options" | gum choose --header "$(_ "Select install disk")") || return $?
+  disk=$(echo "$selected_display" | awk '{print $1}')
+}
+
+# STEP 4: INSTALL MODE
+
+open_partition_tool() {
+  step "$(_f "Partition tool for %s" "$disk")"
+  gum style "$(_ "Create unallocated free space for Cuore, then write changes and quit.")"
+  gum style --foreground 8 "$(_ "Do not create a Cuore partition here: leave the target area as Free space.")"
+  gum style --foreground 8 "$(_ "Tip: free-space install needs at least 32GB unallocated, plus 2GB more if no ESP already exists.")"
+  echo
+  gum confirm --affirmative "$(_ "Open cfdisk")" --negative "$(_ "Back")" "$(_f "Open partition tool for %s?" "$disk")" || return 0
+
+  clear
+  cfdisk "$disk" || true
+  partprobe "$disk" 2>/dev/null || true
+  sync
+  sleep 1
+}
+
+# If the disk has no partition table or no unallocated free space, the only
+# viable paths write the whole disk, so the free-space mode is not offered.
+requires_full_disk_install() {
+  local pt_type free_space_b
+  pt_type=$(lsblk -dno PTTYPE "$disk" 2>/dev/null)
+
+  # a) No partition table: disk is empty
+  [[ -z "$pt_type" ]] && return 0
+
+  # b) No usable free space
+  free_space_b=$(parted -ms "$disk" unit B print free </dev/null 2>/dev/null | \
+    awk -F: '
+      $NF ~ /free/ {
+        size=$4;
+        gsub(/B/, "", size);
+        if (size+0 > max+0) max=size;
+      }
+      END {
+        print max+0;
+      }')
+  [[ -z "$free_space_b" || "$free_space_b" -eq 0 ]]
+}
+
+# Sets install_mode to full, free or other; the labels are translated, so the
+# choice is matched back to them here (D153).
+install_mode_form() {
+  local full free other choices choice
+  full=$(_ "Full disk install")
+  free=$(_ "Free space install (alongside existing data)")
+  other=$(_ "Choose a different disk")
+  choices=("$full")
+
+  # The free-space/protected path registers an EFI boot entry and is UEFI-only.
+  # Full-disk installs still support BIOS through the orchestrator's BIOS branch.
+  if [[ -d /sys/firmware/efi ]] && ! $full_disk_only; then
+    choices+=("$free")
+  fi
+  choices+=("$other")
+
+  step "$(_ "How to install Cuore")" 5 60
+  choice=$(gum choose --header "$(_f "Installation mode on %s" "$disk")" "${choices[@]}") || return $?
+  case $choice in
+  "$full") install_mode=full ;;
+  "$free") install_mode=free ;;
+  *) install_mode=other ;;
+  esac
+}
+
+# How to install on the chosen disk: sets install_mode and install_target.
+# Returns 1 to pick another disk. Nothing is written to the disk yet.
+select_installation() {
+  local full_disk_only status
+
+  while true; do
+    if requires_full_disk_install; then
+      full_disk_only=true
+    else
+      full_disk_only=false
+    fi
+
+    # With no free-space option to offer, a full-disk install is the only mode.
+    if $full_disk_only; then
+      install_mode=full
+    else
+      install_mode_form && status=0 || status=$?
+      ((status == 0)) || { ((status == CUORE_FORM_BACK)) && return 1; abort; }
+    fi
+
+    case "$install_mode" in
+      full)
+        install_target="full_disk"
+        return 0
+        ;;
+      free)
+        if run_partition_decide; then
+          install_target="free_space"
+          return 0
+        fi
+        ;;
+      other)
+        return 1
+        ;;
+    esac
+  done
+}
+
+# Encryption is a choice on its own screen, encrypted first (cuore D128). The
+# disk password is the account password; it is asked at every start (D104).
+encryption_form() {
+  local choice status encrypt plain
+  encrypt=$(_ "Encrypt the disk (recommended)") plain=$(_ "Don't encrypt the disk")
+  screen "$(_ "Disk encryption")" 3 64 \
+    "$(_ "Encryption keeps your files safe if the computer is lost or stolen.")" \
+    "$(_ "Its password is your account password, typed at every start.")"
+  choice=$(gum choose "$encrypt" "$plain") && status=0 || status=$?
+  ((status == 0)) || return $status
+  if [[ $choice == "$encrypt" ]]; then
+    encrypt_installation=true
+  else
+    encrypt_installation=false
+  fi
+}
+
+# Where Cuore goes: the disk, how (the whole disk, or its free space next to
+# what is there), and encryption. Esc on the disk list goes back a step; Esc
+# later goes back to the disk list.
+#
+# The screens set the answers as they go, so the answers this step started with
+# are kept and put back when it is left without finishing. Otherwise Esc from
+# "Change something" would return to the summary with the newly picked disk and
+# the old mode and offsets (cuore D190).
+DISK_ANSWERS=(disk install_target install_mode encrypt_installation needs_mklabel
+  EFI_START_B EFI_END_B ROOT_START_B ROOT_END_B free_space_label esp_mount_in_target)
+
+install_disk_step() {
+  local status before name
+  before=$(for name in "${DISK_ANSWERS[@]}"; do
+    if [[ -v $name ]]; then printf '%s=%q\n' "$name" "${!name}"; else printf 'unset %s\n' "$name"; fi
+  done)
+  while true; do
+    disk_form && status=0 || status=$?
+    ((status == 0)) || { eval "$before"; return $status; }
+    select_installation || continue
+    encryption_form && status=0 || status=$?
+    ((status == 0)) || { ((status == CUORE_FORM_BACK)) && continue; eval "$before"; return $status; }
+    [[ $install_target == free_space ]] && free_space_layout
+    return 0
+  done
+}
+
+# THE INSTALL
+
+install_target="full_disk"
+
+# Let the live VT reach its settled width before the first screen so the logo
+# isn't measured against the transient 80-column boot console.
+wait_for_stable_terminal
+
+greeter
+
+# Keyboard, language and region, account, computer name, time zone, disk and
+# encryption, terminal, extras, then the summary (cuore D128).
+run_steps
+summary_step
+
+clear
+
+write_user_files
+
+if [[ $install_target == "free_space" ]]; then
+  run_partition_execute "$@"
+
+  if [[ ${1:-} == "dry" ]]; then
+    print_dry_run_files
+  fi
+  exit 0
+fi
+
+# Setup partition layout
+disk_size=$(lsblk -bdno SIZE "$disk")
+mib=$((1024 * 1024))
+gib=$((mib * 1024))
+disk_size_in_mib=$((disk_size / mib * mib)) # Rounds to nearest MiB
+
+gpt_backup_reserve=$((mib))
+boot_partition_start=$((mib))
+boot_partition_size=$((2 * gib))
+
+main_partition_start=$((boot_partition_size + boot_partition_start))
+main_partition_size=$((disk_size_in_mib - main_partition_start - gpt_backup_reserve))
+
+kernel_choice=$(detect_kernel)
+
+if [[ $encrypt_installation == true ]]; then
+  encryption_password_line=",
+            \"encryption_password\": $(printf '%s' "$password" | jq -Rsa)"
+  disk_encryption_config=$(cat <<-_EOF_
+,
+        "disk_encryption": {
+            "encryption_type": "luks",
+            "lvm_volumes": [],
+            "iter_time": 2000,
+            "partitions": [ "8c2c2b92-1070-455d-b76a-56263bab24aa" ]$encryption_password_line
+        }
+_EOF_
+)
+else
+  disk_encryption_config=""
+fi
+
+cat <<-_EOF_ >user_configuration.json
+{
+    "app_config": null,
+    "archinstall-language": "English",
+    "auth_config": {},
+    "audio_config": { "audio": "pipewire" },
+    "bootloader_config": { "bootloader": "Limine", "uki": false, "removable": false },
+    "custom_commands": [],
+    "cuore_install": {
+        "mode": "full_disk",
+        "formats": "$formats",
+        "terminal": "$terminal",
+        "theme": "$theme",
+        "text_size": "$text_size",
+        "pointer_size": "$pointer_size",
+        "target_mount": "/mnt",
+        "boot": {
+            "esp_mount": "/boot",
+            "esp_path": "/EFI/limine",
+            "efi_binary": "limine_x64.efi",
+            "enable_fallback": true
+        },
+        "storage": {
+            "kernel": "$kernel_choice"
+        }
+    },
+    "disk_config": {
+        "config_type": "default_layout",
+        "device_modifications": [
+            {
+                "device": "$disk",
+                "partitions": [
+                    {
+                        "btrfs": [],
+                        "dev_path": null,
+                        "flags": [ "boot", "esp" ],
+                        "fs_type": "fat32",
+                        "mount_options": [],
+                        "mountpoint": "/boot",
+                        "obj_id": "ea21d3f2-82bb-49cc-ab5d-6f81ae94e18d",
+                        "size": {
+                            "sector_size": { "unit": "B", "value": 512 },
+                            "unit": "B",
+                            "value": $boot_partition_size
+                        },
+                        "start": {
+                            "sector_size": { "unit": "B", "value": 512 },
+                            "unit": "B",
+                            "value": $boot_partition_start
+                        },
+                        "status": "create",
+                        "type": "primary"
+                    },
+                    {
+                        "btrfs": [
+                            { "mountpoint": "/", "name": "@" },
+                            { "mountpoint": "/home", "name": "@home" },
+                            { "mountpoint": "/var/log", "name": "@log" },
+                            { "mountpoint": "/var/cache/pacman/pkg", "name": "@pkg" }
+                        ],
+                        "dev_path": null,
+                        "flags": [],
+                        "fs_type": "btrfs",
+                        "mount_options": [ "compress=zstd" ],
+                        "mountpoint": null,
+                        "obj_id": "8c2c2b92-1070-455d-b76a-56263bab24aa",
+                        "size": {
+                            "sector_size": { "unit": "B", "value": 512 },
+                            "unit": "B",
+                            "value": $main_partition_size
+                        },
+                        "start": {
+                            "sector_size": { "unit": "B", "value": 512 },
+                            "unit": "B",
+                            "value": $main_partition_start
+                        },
+                        "status": "create",
+                        "type": "primary"
+                    }
+                ],
+                "wipe": true
+            }
+        ]$disk_encryption_config
+    },
+    "hostname": "$hostname",
+    "kernels": [ "$kernel_choice" ],
+    "network_config": { "type": "iso" },
+    "ntp": true,
+    "parallel_downloads": 8,
+    "script": null,
+    "services": [],
+    "swap": true,
+    "timezone": "$timezone",
+    "locale_config": {
+        "kb_layout": "$keyboard",
+        "sys_enc": "UTF-8",
+        "sys_lang": "en_US.UTF-8"
+    },
+    "mirror_config": {
+        "custom_repositories": [],
+        "custom_servers": [
+            {"url": "https://geo.mirror.pkgbuild.com/\$repo/os/\$arch"},
+            {"url": "https://mirror.rackspace.com/archlinux/\$repo/os/\$arch"}
+        ],
+        "mirror_regions": {},
+        "optional_repositories": []
+    },
+    "packages": [
+        "base-devel",
+        "git",
+        "cuore-keyring",
+        "$CUORE_SETTINGS_PACKAGE",
+        "$CUORE_RUNTIME_PACKAGE"
+    ],
+    "profile_config": {
+        "gfx_driver": null,
+        "greeter": null,
+        "profile": {}
+    },
+    "version": "3.0.9"
+}
+_EOF_
+
+if [[ $1 == "dry" ]]; then
+  print_dry_run_files
+fi

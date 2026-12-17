@@ -1,0 +1,123 @@
+name: Arch check
+
+# Builds an ISO from today's Arch Linux and Cuore's edge packages, installs it
+# in a VM, and runs every integration scenario: the installed system and a real
+# desktop login whose shell must log no QML errors (cuore D161). A failure opens
+# an issue labelled arch-check (or comments on the open one); a pass closes it.
+#
+# Weekly for now. cuore-pkgs' edge release is read with the workflow's own
+# token, or with CUORE_PKGS_READ when that secret is set. Each run re-enables this workflow, so
+# GitHub never turns the schedule off after 60 days without a commit.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+# gh acts on this repository only, never on a remote named in the checkout
+# (an upstream remote would otherwise become gh's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+concurrency:
+  group: arch-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write # open, comment on and close the arch-check issue
+      actions: write # re-enable this workflow so the schedule never lapses
+    steps:
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/arch-check.yml/enable"
+
+      - name: Room for the ISO and the VM
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Let the VM use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Cuore's edge packages, and the key they are signed with
+        env:
+          GH_TOKEN: ${{ secrets.CUORE_PKGS_READ || github.token }}
+        run: |
+          gh release download edge-x86_64 --repo CuoreLinux/cuore-pkgs --dir "$RUNNER_TEMP/repo"
+          sudo apt-get install -y -qq libarchive-tools >/dev/null
+          bsdtar -xOf "$RUNNER_TEMP"/repo/cuore-keyring-*.pkg.tar.zst usr/share/pacman/keyrings/cuore.gpg >"$RUNNER_TEMP/cuore.gpg"
+
+      - name: Build the ISO from today's Arch
+        env:
+          CONTAINER_ENGINE: docker
+        run: bin/cuore-iso-make --edge --repo "$RUNNER_TEMP/repo" --repo-key "$RUNNER_TEMP/cuore.gpg" --no-cache --no-boot-offer
+
+      - name: Install it in a VM and check it
+        run: |
+          docker run --rm --device /dev/kvm -v "$PWD:$PWD" -w "$PWD" docker.io/library/archlinux:latest bash -euo pipefail -c '
+            # qemu-base has no display device. The VM uses virtio-vga
+            # (test/integration.d/base-test.sh), which needs these three: with
+            # the first alone QEMU lists the device and then crashes.
+            pacman -Syu --noconfirm --needed qemu-base qemu-hw-display-virtio-vga qemu-hw-display-virtio-gpu \
+              qemu-hw-display-virtio-gpu-pci edk2-ovmf socat imagemagick tesseract tesseract-data-eng \
+              libarchive jq openssl openssh python curl >/dev/null
+            test/integration release/*.iso --no-preview --memory 4096'
+
+      # The VM step runs as root in a container, so its files are root's and
+      # the upload below could not read them after a failure.
+      - name: Let the upload read the logs
+        if: always()
+        run: sudo chmod -R a+rX test-runs 2>/dev/null || true
+
+      - name: Keep the screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch-check-${{ github.run_id }}
+          path: |
+            test-runs/*/runs/
+            test-runs/*/*.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Open or update the arch-check issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create arch-check --color d93f0b --description "Cuore broke against current Arch" 2>/dev/null || true
+          open=$(gh issue list --label arch-check --state open --json number --jq '.[0].number')
+          body="The check against current Arch failed on $(date -u +%F): $RUN. Screenshots and logs are in the run's artifacts. docs/maintenance.md says what to do."
+          if [[ -n $open ]]; then
+            gh issue comment "$open" --body "$body"
+          else
+            gh issue create --title "Cuore broke against current Arch" --label arch-check --body "$body"
+          fi
+
+      - name: Close the arch-check issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for number in $(gh issue list --label arch-check --state open --json number --jq '.[].number'); do
+            gh issue close "$number" --comment "The check against current Arch passed on $(date -u +%F)."
+          done

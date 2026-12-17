@@ -1,0 +1,4 @@
+# The upstream version this fork is based on (see cuore's docs/upstream.md).
+# The repository has no tags; this commit matches the desktop's v4.0.4.
+repository=https://github.com/omacom/omarchy-iso.git
+commit=1daf1202d49147223341c8e88ed2cb5a65b75bed

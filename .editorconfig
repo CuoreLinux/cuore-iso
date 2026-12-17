@@ -1,0 +1,22 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[{Makefile,*.mk}]
+indent_style = tab
+
+# shfmt reads these keys. Upstream's style: two spaces (D62).
+[{*.sh,tools/*,tests/all}]
+indent_style = space
+indent_size = 2
+shell_variant = bash
+switch_case_indent = true
+
+[*.md]
+trim_trailing_whitespace = false
